@@ -4,6 +4,8 @@ import { installTauriMock } from '../utils/tauriMock.ts';
 import { useMediaStore } from '../../src/stores/media/media';
 import { useMediaGroupStore } from '../../src/stores/media/group';
 import { useMediaOptionsStore } from '../../src/stores/media/options';
+import { useMediaDiagnosticsStore } from '../../src/stores/media/diagnostics';
+import { useMediaProgressStore } from '../../src/stores/media/progress';
 import { useMediaStateStore, MediaState } from '../../src/stores/media/state';
 import { useSettingsStore } from '../../src/stores/settings';
 import { defaultSettings } from '../../src/tauri/types/config';
@@ -60,6 +62,33 @@ function createPlaylistGroup(groupId: string, total: number): Group {
         playlistCount: total,
       },
     },
+  };
+}
+
+function createItemPayload(groupId: string, total: number, number: number): MediaAddPayload {
+  return {
+    groupId,
+    total,
+    item: {
+      id: `item-${number}`,
+      url: `https://example.com/playlist?v=${number}`,
+      title: `Item ${number}`,
+      audioCodecs: [],
+      formats: [],
+      filesize: 0,
+    },
+  };
+}
+
+function createFatalPayload(groupId: string, number: number): MediaFatal {
+  return {
+    id: `item-${number}`,
+    groupId,
+    exitCode: 1,
+    internal: false,
+    message: 'ERROR: [youtube] Video unavailable',
+    details: null,
+    timestamp: Date.now(),
   };
 }
 
@@ -240,5 +269,111 @@ describe('media store', () => {
     expect(stateStore.getState('leader')).toBe(MediaState.playlistSelection);
 
     consoleError.mockRestore();
+  });
+
+  describe('when playlist items fail to load', () => {
+    it('readies a split playlist when the last item to load is unavailable', () => {
+      const groupStore = useMediaGroupStore();
+      const mediaStore = useMediaStore();
+      const stateStore = useMediaStateStore();
+
+      groupStore.createGroup(createPlaylistGroup('group-1', 3));
+      stateStore.setGroupState('group-1', MediaState.fetchingList);
+
+      mediaStore.processMediaAddPayload(createItemPayload('group-1', 3, 1));
+      mediaStore.processMediaAddPayload(createItemPayload('group-1', 3, 2));
+      useMediaDiagnosticsStore().processMediaFatalPayload(createFatalPayload('group-1', 3));
+
+      expect(groupStore.findGroupById('group-1')).toBeUndefined();
+      expect(groupStore.orderedGroups.map(group => group.title)).toEqual(['Item 1', 'Item 2']);
+      expect(groupStore.groupOrder.map(id => stateStore.getGroupState(id)))
+        .toEqual([MediaState.configure, MediaState.configure]);
+      expect(useMediaProgressStore().findAllProgress().ready).toBe(2);
+    });
+
+    it('readies a combined playlist when the last item to load is unavailable', () => {
+      const groupStore = useMediaGroupStore();
+      const mediaStore = useMediaStore();
+      const stateStore = useMediaStateStore();
+      const total = defaultSettings.performance.splitPlaylistThreshold;
+
+      groupStore.createGroup(createPlaylistGroup('group-1', total));
+      stateStore.setGroupState('group-1', MediaState.fetchingList);
+
+      for (let number = 1; number < total; number++) {
+        mediaStore.processMediaAddPayload(createItemPayload('group-1', total, number));
+      }
+      useMediaDiagnosticsStore().processMediaFatalPayload(createFatalPayload('group-1', total));
+
+      expect(groupStore.findGroupById('group-1').isCombined).toBe(true);
+      expect(stateStore.getGroupState('group-1')).toBe(MediaState.configure);
+      expect(useMediaProgressStore().findAllProgress().ready).toBe(total - 1);
+    });
+
+    it('shows an error when every playlist item is unavailable', () => {
+      const groupStore = useMediaGroupStore();
+      const stateStore = useMediaStateStore();
+      const diagnosticsStore = useMediaDiagnosticsStore();
+
+      groupStore.createGroup(createPlaylistGroup('group-1', 2));
+      stateStore.setGroupState('group-1', MediaState.fetchingList);
+
+      diagnosticsStore.processMediaFatalPayload(createFatalPayload('group-1', 1));
+      expect(stateStore.getGroupState('group-1')).toBe(MediaState.fetchingList);
+
+      diagnosticsStore.processMediaFatalPayload(createFatalPayload('group-1', 2));
+      expect(groupStore.findGroupById('group-1')).toBeDefined();
+      expect(stateStore.getGroupState('group-1')).toBe(MediaState.error);
+    });
+
+    it.each([
+      { name: 'first', failed: 1, loaded: [2, 3] },
+      { name: 'last', failed: 3, loaded: [1, 2] },
+    ])('still auto-downloads the rest when the $name item is unavailable', async ({ failed, loaded }) => {
+      const downloads: string[] = [];
+      let groupId = '';
+      installTauriMock({
+        media_info: (_cmd, args) => {
+          groupId = (args as { groupId: string }).groupId;
+          return groupId;
+        },
+        media_playlist_expand: () => groupId,
+        media_download: (_cmd, args) => {
+          downloads.push(...(args as { items: { url: string }[] }).items.map(item => item.url));
+          return '';
+        },
+      });
+
+      const mediaStore = useMediaStore();
+      const diagnosticsStore = useMediaDiagnosticsStore();
+      const result = mediaStore.addUrlBatchAndDownload(['https://example.com/playlist'], false, true);
+      await flushAsync();
+
+      mediaStore.processMediaAddPayload({
+        groupId,
+        total: 3,
+        item: {
+          id: 'leader',
+          url: 'https://example.com/playlist',
+          title: 'Playlist',
+          audioCodecs: [],
+          formats: [],
+          filesize: 0,
+          entries: createEntries(3),
+        },
+      });
+      await flushAsync();
+
+      for (const number of [1, 2, 3]) {
+        if (number === failed) {
+          diagnosticsStore.processMediaFatalPayload(createFatalPayload(groupId, number));
+        } else {
+          mediaStore.processMediaAddPayload(createItemPayload(groupId, 3, number));
+        }
+      }
+
+      await expect(result).resolves.toHaveLength(2);
+      expect(downloads).toEqual(loaded.map(number => `https://example.com/playlist?v=${number}`));
+    });
   });
 });

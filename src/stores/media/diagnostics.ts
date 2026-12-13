@@ -5,6 +5,7 @@ import { useMediaGroupStore } from './group.ts';
 import { notifyGroup } from '../../tauri/notifications';
 import { NotificationKind } from '../../tauri/types/app';
 import { useMediaStore } from './media.ts';
+import type { Group } from '../../tauri/types/group.ts';
 
 export const useMediaDiagnosticsStore = defineStore('media-diagnostics', () => {
   const diagnostics = ref<Record<string, MediaDiagnostic[]>>({});
@@ -25,14 +26,19 @@ export const useMediaDiagnosticsStore = defineStore('media-diagnostics', () => {
     const currentState = stateStore.getGroupState(groupId);
     const group = groupStore.findGroupById(groupId);
     if (!group) throw new Error('Orphaned media item found during error handling.');
-    if (currentState === MediaState.fetching || currentState === MediaState.fetchingList) {
+    const leader = groupStore.findGroupLeader(groupId);
+    const isFetchingPlaylist = currentState === MediaState.fetchingList && !!leader?.entries;
+    if (!isFetchingPlaylist && (currentState === MediaState.fetching || currentState === MediaState.fetchingList)) {
       mediaStore.rejectPendingReadyGroup(groupId, payload.message);
     }
     group.processed++;
     group.errored++;
-    const leader = groupStore.findGroupLeader(groupId);
     if (leader && leader.entries) {
-      if (stateStore.getGroupState(groupId) === MediaState.fetchingList) {
+      if (isFetchingPlaylist) {
+        // Unavailable items must not keep the rest of the playlist from becoming ready.
+        if (group.processed === group.total) {
+          finishPlaylistFetch(group, payload);
+        }
         return;
       }
       // We are combined, so we only set one item to error.
@@ -62,6 +68,17 @@ export const useMediaDiagnosticsStore = defineStore('media-diagnostics', () => {
       stateStore.setGroupState(groupId, MediaState.error);
       void notifyGroup(NotificationKind.DownloadFailed, group, { message: payload.message });
     }
+  }
+
+  function finishPlaylistFetch(group: Group, payload: MediaFatal) {
+    const hasLoadedItems = Object.values(group.items).some(item => !item.entries);
+    if (hasLoadedItems) {
+      mediaStore.finalizePlaylistGroup(group);
+      return;
+    }
+    mediaStore.rejectPendingReadyGroup(group.id, payload.message);
+    stateStore.setGroupState(group.id, MediaState.error);
+    void notifyGroup(NotificationKind.DownloadFailed, group, { message: payload.message });
   }
 
   function findFatalsByGroupId(groupId: string): MediaFatal[] {
