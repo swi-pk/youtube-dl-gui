@@ -1,5 +1,5 @@
 <template>
-  <article class="card card-side w-full max-w-175 h-48 bg-base-300 p-4 shadow-md" :class="[statusOutline]">
+  <article class="card card-side w-full max-w-175 bg-base-300 p-4 shadow-md" :class="[cardHeight, statusOutline]">
     <figure class="shrink-0 w-64 aspect-video rounded-md overflow-hidden bg-base-100">
       <img
           :src="group.thumbnail ?? placeholderUrl"
@@ -116,6 +116,9 @@ const setPlaceholderImage = (event: Event): void => {
     event.target.src = placeholderUrl;
   }
 };
+
+// The playlist selection buttons can wrap onto multiple rows, so the card has to grow with them.
+const cardHeight = computed(() => groupState.value === MediaState.playlistSelection ? 'min-h-48' : 'h-48');
 
 const statusOutline = computed(() => {
   switch (groupState.value) {

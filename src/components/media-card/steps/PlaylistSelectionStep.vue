@@ -1,6 +1,6 @@
 <template>
   <div class="card-body py-0 pr-0 grow w-full min-w-0 overflow-hidden">
-    <div class="flex h-full min-h-0 flex-col gap-2">
+    <div class="flex grow flex-col gap-2">
       <div class="flex items-center justify-between">
         <h2
           :title="group.title ?? group.url"

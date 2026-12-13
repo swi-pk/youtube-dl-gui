@@ -40,3 +40,27 @@ test('it applies an advanced playlist selection', async ({ page }) => {
   await expect(cards).toHaveCount(1);
   await expect(page.getByText('Item 2')).toBeVisible();
 });
+
+test.describe('with long button labels', () => {
+  test.use({ locale: 'de-DE' });
+
+  // toBeVisible() ignores clipping by the card, toBeInViewport() does not.
+  test('it keeps the download button inside the card for partial selections', async ({ page }) => {
+    await page.goto('/');
+    await page.fill('input[type="text"]', 'https://example.com/playlist-small');
+    await page.getByRole('button', { name: 'Hinzufügen', exact: true }).click();
+    await expect(page.getByRole('button', { name: 'Alle Elemente herunterladen' })).toBeInViewport({ ratio: 1 });
+
+    await page.locator('#playlist-selection-start').fill('1');
+    await page.locator('#playlist-selection-end').fill('1');
+    const applySelection = page.getByRole('button', { name: 'Ausgewählte Elemente herunterladen' });
+    await expect(applySelection).toBeInViewport({ ratio: 1 });
+
+    await page.getByRole('button', { name: 'Erweitert' }).click();
+    await page.locator('.modal-box .btn-soft').first().click();
+    await page.locator('input[id^="playlist-row-index-"]').fill('2');
+    await page.locator('.modal-action .btn-primary').click();
+    await expect(page.locator('article.card code')).toContainText('2');
+    await expect(applySelection).toBeInViewport({ ratio: 1 });
+  });
+});
